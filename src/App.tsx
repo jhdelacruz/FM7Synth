@@ -7,18 +7,23 @@ import { Keyboard } from './ui/Keyboard';
 import { OperatorPanel } from './ui/OperatorPanel';
 import { AlgorithmSelector } from './ui/AlgorithmSelector';
 import { getAlgorithm } from './audio/algorithms';
+import { PATCHES, PATCH_NAMES } from './audio/patches';
+import { DEMO_SONGS } from './audio/demo-songs';
+import { Sequencer, type Song } from './audio/sequencer';
 import './styles.css';
 
 export function App() {
   const engineRef = useRef<SynthEngine | null>(null);
   const midiRef = useRef<MidiInput | null>(null);
   const kbdRef = useRef<ComputerKeyboard | null>(null);
+  const seqRef = useRef<Sequencer | null>(null);
 
   const patch = useSynthStore((s) => s.patch);
   const started = useSynthStore((s) => s.started);
   const midiStatus = useSynthStore((s) => s.midiStatus);
   const keyboardHeld = useSynthStore((s) => s.keyboardHeld);
   const setStarted = useSynthStore((s) => s.setStarted);
+  const setPatch = useSynthStore((s) => s.setPatch);
   const setPatchName = useSynthStore((s) => s.setPatchName);
   const setAlgorithm = useSynthStore((s) => s.setAlgorithm);
   const setFeedback = useSynthStore((s) => s.setFeedback);
@@ -29,6 +34,7 @@ export function App() {
   const setKeyboardState = useSynthStore((s) => s.setKeyboardState);
 
   const [showAlgPicker, setShowAlgPicker] = useState(false);
+  const [playingSong, setPlayingSong] = useState<string | null>(null);
 
   // Lazily create engine on first render; start() requires a user gesture.
   if (!engineRef.current) engineRef.current = new SynthEngine();
@@ -50,6 +56,45 @@ export function App() {
   const enableMidi = useCallback(async () => {
     if (!midiRef.current) return;
     await midiRef.current.enable(false);
+  }, []);
+
+  const loadPatch = useCallback(
+    (name: string) => {
+      const p = PATCHES[name];
+      if (!p) return;
+      // Deep-ish clone so store updates don't mutate the factory patch.
+      setPatch({
+        ...p,
+        operators: p.operators.map((op) => ({
+          ...op,
+          envelope: {
+            rates: [...op.envelope.rates] as [number, number, number, number],
+            levels: [...op.envelope.levels] as [number, number, number, number],
+          },
+        })) as typeof p.operators,
+      });
+    },
+    [setPatch],
+  );
+
+  const playSong = useCallback(
+    async (song: Song) => {
+      if (!engineRef.current) return;
+      if (!started) await startEngine();
+      if (!seqRef.current) seqRef.current = new Sequencer(engineRef.current);
+      loadPatch(song.patch);
+      // Let the patch reach the worklet before the first noteOn.
+      setTimeout(() => {
+        setPlayingSong(song.name);
+        seqRef.current!.play(song, () => setPlayingSong(null));
+      }, 30);
+    },
+    [loadPatch, started, startEngine],
+  );
+
+  const stopSong = useCallback(() => {
+    seqRef.current?.stop();
+    setPlayingSong(null);
   }, []);
 
   // Push patch-derived state to the worklet on changes.
@@ -143,6 +188,42 @@ export function App() {
           )}
         </div>
       </header>
+
+      <section className="bank-row">
+        <div className="bank-group">
+          <span className="bank-label">Patches</span>
+          {PATCH_NAMES.map((name) => (
+            <button
+              key={name}
+              className={`bank-btn ${patch.name === name ? 'active' : ''}`}
+              onClick={() => loadPatch(name)}
+              disabled={playingSong !== null}
+              title={`Load ${name} patch`}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+        <div className="bank-group">
+          <span className="bank-label">Demos</span>
+          {DEMO_SONGS.map((song) => {
+            const active = playingSong === song.name;
+            return (
+              <button
+                key={song.name}
+                className={`bank-btn demo ${active ? 'active' : ''}`}
+                onClick={() => (active ? stopSong() : playSong(song))}
+                title={`${song.name} — ${song.patch} @ ${song.bpm} BPM`}
+              >
+                {active ? `■ ${song.name}` : `▶ ${song.name}`}
+              </button>
+            );
+          })}
+          {playingSong && (
+            <span className="playing-indicator">playing: {playingSong}</span>
+          )}
+        </div>
+      </section>
 
       {showAlgPicker && (
         <section className="alg-section">
